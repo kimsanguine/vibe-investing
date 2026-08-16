@@ -2,7 +2,7 @@ name: deploy-aiinvestor
 
 on:
   push:
-    branches: [main, dev]
+    branches: [dev]
     paths:
       - 'AIInvestor/**'
       - '.github/workflows/deploy-aiinvestor.yml'
@@ -11,9 +11,14 @@ on:
       env:
         description: 'Target environment'
         required: true
-        default: 'prod'
+        default: 'dev'
         type: choice
         options: [prod, dev]
+      confirm_production:
+        description: 'Set true only after approving a production release'
+        required: true
+        default: false
+        type: boolean
 
 env:
   PYTHON_VERSION: '3.11'
@@ -37,12 +42,17 @@ jobs:
 
   deploy:
     needs: test
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.env != 'prod' ||
+      github.event.inputs.confirm_production == 'true'
     runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.env || 'dev' }}
     defaults:
       run:
         working-directory: AIInvestor
     env:
-      ENV_NAME: ${{ github.event.inputs.env || (github.ref_name == 'main' && 'prod' || 'dev') }}
+      ENV_NAME: ${{ github.event.inputs.env || 'dev' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -121,8 +131,7 @@ jobs:
           curl -fsS -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/setWebhook" \
             -d "url=${WEBHOOK_URL}" \
             -d "secret_token=${{ secrets.TELEGRAM_WEBHOOK_SECRET }}" \
-            -d "allowed_updates=[\"message\",\"callback_query\"]" \
-            -d "drop_pending_updates=true"
+            -d "allowed_updates=[\"message\",\"callback_query\"]"
           echo ""
           curl -fsS "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/getWebhookInfo"
 

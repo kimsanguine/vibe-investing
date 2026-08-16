@@ -464,7 +464,27 @@ canvas { max-height: 240px; }
 const FUNC_BASE = "https://func-aiinvestor-prod.azurewebsites.net/api";
 
 function getKey() {
-  return new URL(location.href).searchParams.get("key") || "";
+  const existing = sessionStorage.getItem("ai-investor-dashboard-key") || "";
+  if (existing) return existing;
+
+  const entered = window.prompt("운영자 대시보드 키를 입력하세요.") || "";
+  if (entered) sessionStorage.setItem("ai-investor-dashboard-key", entered);
+  return entered;
+}
+function dashboardRequest(route, options = {}) {
+  const headers = new Headers(options.headers || {});
+  headers.set("X-Dashboard-Key", KEY);
+  return fetch(`${FUNC_BASE}/${route}`, { ...options, headers, mode: "cors" });
+}
+async function downloadCsv(route, filename) {
+  const response = await dashboardRequest(route);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 function fmtTs(iso) {
   if (!iso) return '—';
@@ -480,10 +500,8 @@ function fmtNum(n) {
 const KEY = getKey();
 if (!KEY) {
   document.getElementById('error-area').innerHTML =
-    '<div class="error-box">🔒 ?key=&lt;DASHBOARD_ACCESS_KEY&gt; 필요</div>';
+    '<div class="error-box">🔒 운영자 대시보드 키가 필요합니다.</div>';
 } else {
-  // Propagate key to persona link
-  document.getElementById('persona-link').href = '/페르소나?key=' + encodeURIComponent(KEY);
   loadAll();
 }
 
@@ -499,8 +517,7 @@ async function loadAll() {
 
 async function loadPMStats(force) {
   try {
-    const url = `${FUNC_BASE}/dashboard_pm_stats?key=${encodeURIComponent(KEY)}${force ? "&force=1" : ""}`;
-    const r = await fetch(url, { mode: "cors" });
+    const r = await dashboardRequest(`dashboard_pm_stats${force ? "?force=1" : ""}`);
     if (!r.ok) {
       document.getElementById("pm-participants").textContent = "—";
       return;
@@ -524,8 +541,7 @@ async function loadPMStats(force) {
 
 async function loadPMHolders() {
   try {
-    const r = await fetch(`${FUNC_BASE}/dashboard_pm_holders?key=${encodeURIComponent(KEY)}&limit=99`,
-                          { mode: "cors" });
+    const r = await dashboardRequest("dashboard_pm_holders?limit=99");
     if (!r.ok) {
       document.getElementById("pm-holders-body").innerHTML =
         `<tr><td colspan="6" class="muted text-center">로딩 실패 (HTTP ${r.status})</td></tr>`;
@@ -533,9 +549,6 @@ async function loadPMHolders() {
     }
     const d = await r.json();
     document.getElementById("pm-holders-count").textContent = fmtNum(d.total || 0);
-    document.getElementById("pm-holders-csv-dl").href =
-      `${FUNC_BASE}/dashboard_pm_holders_csv?key=${encodeURIComponent(KEY)}`;
-    document.getElementById("pm-holders-csv-dl").target = "_blank";
     const rows = d.holders || [];
     if (!rows.length) {
       document.getElementById("pm-holders-body").innerHTML =
@@ -568,27 +581,34 @@ document.addEventListener("DOMContentLoaded", () => {
     loadPMStats(true);
     loadPMHolders();
   });
+  const csv = document.getElementById("pm-holders-csv-dl");
+  if (csv) csv.addEventListener("click", event => {
+    event.preventDefault();
+    downloadCsv("dashboard_pm_holders_csv", "ai_investor_holders.csv").catch(e => {
+      console.error("holder CSV download failed", e);
+    });
+  });
 });
 
 function wireDownloadButtons() {
-  const k = encodeURIComponent(KEY);
-  const u = (w) => `${FUNC_BASE}/dashboard_export?key=${k}&window=${w}`;
-  document.getElementById("dl-24h").href  = u("24h");
-  document.getElementById("dl-7d").href   = u("7d");
-  document.getElementById("dl-30d").href  = u("30d");
-  document.getElementById("dl-90d").href  = u("90d");
-  document.getElementById("dl-cum").href  = u("cumulative");
-  document.querySelectorAll("[id^=dl-]").forEach(a => {
-    a.target = "_blank";
-    a.rel = "noopener";
+  const downloads = {
+    "dl-24h": "24h", "dl-7d": "7d", "dl-30d": "30d",
+    "dl-90d": "90d", "dl-cum": "cumulative",
+  };
+  Object.entries(downloads).forEach(([id, window]) => {
+    document.getElementById(id).addEventListener("click", event => {
+      event.preventDefault();
+      downloadCsv(`dashboard_export?window=${window}`, `ai_investor_${window}.csv`).catch(e => {
+        console.error("dashboard CSV download failed", e);
+      });
+    });
   });
 }
 
 async function loadBilling(force) {
   const summary = document.getElementById("billing-summary");
   try {
-    const url = `${FUNC_BASE}/dashboard_billing?key=${encodeURIComponent(KEY)}${force ? "&force=1" : ""}`;
-    const r = await fetch(url, { mode: "cors" });
+    const r = await dashboardRequest(`dashboard_billing${force ? "?force=1" : ""}`);
     if (!r.ok) {
       summary.textContent = `로딩 실패 (HTTP ${r.status})`;
       return;
@@ -672,8 +692,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 async function loadBalance() {
   try {
-    const r = await fetch(`${FUNC_BASE}/deepseek_balance?key=${encodeURIComponent(KEY)}`,
-                          { mode: 'cors' });
+    const r = await dashboardRequest("deepseek_balance");
     if (!r.ok) {
       document.getElementById('balance-meta').textContent = `로딩 실패 (HTTP ${r.status})`;
       return;
@@ -704,8 +723,7 @@ async function loadBalance() {
 
 async function loadV2() {
   try {
-    const r = await fetch(`${FUNC_BASE}/dashboard_v2?key=${encodeURIComponent(KEY)}`,
-                          { mode: 'cors' });
+    const r = await dashboardRequest("dashboard_v2");
     if (r.status === 403) {
       document.getElementById('error-area').innerHTML =
         '<div class="error-box">🔒 잘못된 키입니다 (403).</div>';
@@ -935,9 +953,7 @@ function renderV2(d) {
 
 async function loadDates(page) {
   try {
-    const r = await fetch(
-      `${FUNC_BASE}/dashboard_dates?key=${encodeURIComponent(KEY)}&page=${page}`,
-      { mode: 'cors' });
+    const r = await dashboardRequest(`dashboard_dates?page=${page}`);
     if (!r.ok) return;
     const d = await r.json();
     renderDates(d);
@@ -949,7 +965,7 @@ async function loadDates(page) {
 function renderDates(d) {
   const body = document.getElementById('dates-body');
   body.innerHTML = (d.dates || []).map(row => {
-    const dl = `${FUNC_BASE}/dashboard_export_daily?key=${encodeURIComponent(KEY)}&date=${row.date}`;
+    const dl = `dashboard_export_daily?date=${encodeURIComponent(row.date)}`;
     return `<tr>
       <td><strong>${escapeHtml(row.date)}</strong></td>
       <td class="text-end">${fmtNum(row.users)}</td>
@@ -960,9 +976,18 @@ function renderDates(d) {
       <td class="text-end" style="color:var(--c-llm-call)">${fmtNum(row.llm_call)}</td>
       <td class="text-end">${row.cache_hit_pct}%</td>
       <td class="text-end">${fmtNum(row.p50_ms)}</td>
-      <td><a class="csv-link" href="${dl}" target="_blank">📥 CSV</a></td>
+      <td><a class="csv-link" href="#" data-export-route="${dl}">📥 CSV</a></td>
     </tr>`;
   }).join('') || '<tr><td colspan="10" class="muted text-center">데이터 없음</td></tr>';
+
+  body.querySelectorAll("[data-export-route]").forEach(link => {
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      downloadCsv(link.dataset.exportRoute, "ai_investor_daily.csv").catch(e => {
+        console.error("daily CSV download failed", e);
+      });
+    });
+  });
 
   // Pagination
   const pag = document.getElementById('dates-pagination');

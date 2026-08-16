@@ -29,6 +29,7 @@ except Exception as exc:  # pragma: no cover
 
 from bot.telegram_handler import BotDependencies, build_application
 from config import Config, configure_logging
+from dashboard_auth import is_dashboard_key_valid
 from services.market_report import MarketReportService
 from services.persona_engine import PersonaEngine, get_persona
 from services.profile_factory import build_repo
@@ -3366,21 +3367,20 @@ async def aggregate_dashboard_v2(timer: func.TimerRequest) -> None:
 
 def _check_dashboard_key(req: func.HttpRequest) -> bool:
     expected = os.getenv("DASHBOARD_ACCESS_KEY", "").strip()
-    if not expected or len(expected) < 16:
-        return False
-    provided = (req.params.get("key") or "").strip()
-    return provided == expected
+    provided = req.headers.get("X-Dashboard-Key", "")
+    return is_dashboard_key_valid(provided, expected)
 
 
 # HTML dashboard moved to Static Web App — see static_web/.
 # This Function App still serves:
-#   /api/dashboard_stats?key=...&window=24h|7d  → JSON (consumed by SWA dashboard.html)
-#   /api/dashboard_export?key=...&window=24h|7d → streaming CSV download
+#   /api/dashboard_stats?window=24h|7d  → JSON (consumed by SWA dashboard.html)
+#   /api/dashboard_export?window=24h|7d → streaming CSV download
+# All operator routes require the X-Dashboard-Key request header.
 
 _CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data",
+    "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data, X-Dashboard-Key",
     "Access-Control-Max-Age": "3600",
 }
 
@@ -3510,7 +3510,7 @@ async def dashboard_stats(req: func.HttpRequest) -> func.HttpResponse:
 @app.route(route="dashboard_stats_persona", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET", "OPTIONS"])
 async def dashboard_stats_persona(req: func.HttpRequest) -> func.HttpResponse:
     """§7 Persona sub-dashboard — per-persona breakdown of KR favorites.
-    Query: ?key=<DASHBOARD_ACCESS_KEY>&window=24h|7d&p=buffett|dalio|wood (p optional)
+    Requires X-Dashboard-Key header; window=24h|7d&p=buffett|dalio|wood (p optional)
     """
     if req.method == "OPTIONS":
         return func.HttpResponse(status_code=204, headers=_CORS_HEADERS)
@@ -3661,7 +3661,7 @@ async def dashboard_v2(req: func.HttpRequest) -> func.HttpResponse:
 @app.route(route="dashboard_dates", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET", "OPTIONS"])
 async def dashboard_dates(req: func.HttpRequest) -> func.HttpResponse:
     """Paginated list of dates with daily traffic counts. Max 10 dates per page.
-    Query: ?key=...&page=1   (1-indexed)
+    Requires X-Dashboard-Key header; page=1 (1-indexed)
     """
     if req.method == "OPTIONS":
         return func.HttpResponse(status_code=204, headers=_CORS_HEADERS)
@@ -3740,7 +3740,7 @@ async def dashboard_pm_stats(req: func.HttpRequest) -> func.HttpResponse:
 @app.route(route="dashboard_pm_holders", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET", "OPTIONS"])
 async def dashboard_pm_holders(req: func.HttpRequest) -> func.HttpResponse:
     """Top point holders, paginated. Default returns ranks 1..99.
-    Query: ?key=...&limit=99&offset=0&force=1"""
+    Requires X-Dashboard-Key header; limit=99&offset=0&force=1"""
     if req.method == "OPTIONS":
         return func.HttpResponse(status_code=204, headers=_CORS_HEADERS)
     await _bootstrap()
@@ -3778,9 +3778,11 @@ async def dashboard_pm_holders(req: func.HttpRequest) -> func.HttpResponse:
         status_code=200, mimetype="application/json", headers=headers)
 
 
-@app.route(route="dashboard_pm_holders_csv", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET"])
+@app.route(route="dashboard_pm_holders_csv", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET", "OPTIONS"])
 async def dashboard_pm_holders_csv(req: func.HttpRequest) -> func.HttpResponse:
-    """Full ranking as CSV download. Query: ?key=..."""
+    """Full ranking as CSV download. Requires X-Dashboard-Key header."""
+    if req.method == "OPTIONS":
+        return func.HttpResponse(status_code=204, headers=_CORS_HEADERS)
     await _bootstrap()
     if not _check_dashboard_key(req):
         return func.HttpResponse("Forbidden", status_code=403)
@@ -3797,12 +3799,14 @@ async def dashboard_pm_holders_csv(req: func.HttpRequest) -> func.HttpResponse:
     body = holders_to_csv(rows)
     from datetime import datetime, timezone, timedelta
     today = (datetime.now(timezone.utc) + timedelta(hours=9)).date().isoformat()
+    headers = dict(_CORS_HEADERS)
+    headers.update({
+        "Content-Disposition": f'attachment; filename="pm_holders_{today}.csv"',
+        "Cache-Control": "private, max-age=300",
+    })
     return func.HttpResponse(
         body, mimetype="text/csv", status_code=200,
-        headers={
-            "Content-Disposition": f'attachment; filename="pm_holders_{today}.csv"',
-            "Cache-Control": "private, max-age=300",
-        },
+        headers=headers,
     )
 
 
@@ -3828,9 +3832,11 @@ async def dashboard_billing(req: func.HttpRequest) -> func.HttpResponse:
         status_code=200, mimetype="application/json", headers=headers)
 
 
-@app.route(route="dashboard_export_daily", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET"])
+@app.route(route="dashboard_export_daily", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET", "OPTIONS"])
 async def dashboard_export_daily(req: func.HttpRequest) -> func.HttpResponse:
-    """CSV download for one specific KST day. Query: ?key=...&date=YYYY-MM-DD"""
+    """CSV download for one specific KST day. Requires X-Dashboard-Key header."""
+    if req.method == "OPTIONS":
+        return func.HttpResponse(status_code=204, headers=_CORS_HEADERS)
     await _bootstrap()
     if not _check_dashboard_key(req):
         return func.HttpResponse("Forbidden", status_code=403)
@@ -3844,19 +3850,23 @@ async def dashboard_export_daily(req: func.HttpRequest) -> func.HttpResponse:
 
     from services.dashboard_aggregator import export_daily_csv
     csv_body = await export_daily_csv(_config.storage_account_name, date_str)
+    headers = dict(_CORS_HEADERS)
+    headers.update({
+        "Content-Disposition": f'attachment; filename="ai_investor_{date_str}.csv"',
+        "Cache-Control": "private, max-age=300",
+    })
     return func.HttpResponse(
         csv_body,
         mimetype="text/csv",
         status_code=200,
-        headers={
-            "Content-Disposition": f'attachment; filename="ai_investor_{date_str}.csv"',
-            "Cache-Control": "private, max-age=300",
-        },
+        headers=headers,
     )
 
 
-@app.route(route="dashboard_export", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET"])
+@app.route(route="dashboard_export", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET", "OPTIONS"])
 async def dashboard_export(req: func.HttpRequest) -> func.HttpResponse:
+    if req.method == "OPTIONS":
+        return func.HttpResponse(status_code=204, headers=_CORS_HEADERS)
     await _bootstrap()
     if not _check_dashboard_key(req):
         return func.HttpResponse("Forbidden", status_code=403)
@@ -3899,11 +3909,11 @@ async def dashboard_export(req: func.HttpRequest) -> func.HttpResponse:
         ]))
     csv_body = "\n".join(lines).encode("utf-8")
 
+    headers = dict(_CORS_HEADERS)
+    headers["Content-Disposition"] = f'attachment; filename="ai_investor_{window}.csv"'
     return func.HttpResponse(
         csv_body,
         mimetype="text/csv",
         status_code=200,
-        headers={
-            "Content-Disposition": f'attachment; filename="ai_investor_{window}.csv"'
-        },
+        headers=headers,
     )
