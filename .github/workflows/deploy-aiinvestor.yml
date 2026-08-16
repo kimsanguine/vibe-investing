@@ -60,6 +60,27 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - name: Validate deployment secrets
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          AZURE_DEPLOYER_CLIENT_ID: ${{ secrets.AZURE_DEPLOYER_CLIENT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          USER_ID_SALT: ${{ secrets.USER_ID_SALT }}
+          DASHBOARD_ACCESS_KEY: ${{ secrets.DASHBOARD_ACCESS_KEY }}
+        run: |
+          missing=()
+          for secret_name in AZURE_CREDENTIALS AZURE_DEPLOYER_CLIENT_ID TELEGRAM_BOT_TOKEN DEEPSEEK_API_KEY TELEGRAM_WEBHOOK_SECRET USER_ID_SALT DASHBOARD_ACCESS_KEY; do
+            if [ -z "${!secret_name}" ]; then
+              missing+=("$secret_name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Missing required GitHub secrets: ${missing[*]}" >&2
+            exit 1
+          fi
+
       - name: Azure login
         uses: azure/login@v2
         with:

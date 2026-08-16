@@ -28,3 +28,20 @@ def test_production_requires_explicit_manual_confirmation_and_environment() -> N
 
 def test_webhook_deploy_never_discards_pending_updates() -> None:
     assert "drop_pending_updates=true" not in _workflow_text()
+
+
+def test_deploy_validates_required_secrets_before_azure_login() -> None:
+    workflow = _workflow_text()
+
+    assert "name: Validate deployment secrets" in workflow
+    assert "Missing required GitHub secrets" in workflow
+    for secret_name in (
+        "AZURE_CREDENTIALS",
+        "AZURE_DEPLOYER_CLIENT_ID",
+        "TELEGRAM_BOT_TOKEN",
+        "DEEPSEEK_API_KEY",
+        "TELEGRAM_WEBHOOK_SECRET",
+        "USER_ID_SALT",
+        "DASHBOARD_ACCESS_KEY",
+    ):
+        assert secret_name in workflow
